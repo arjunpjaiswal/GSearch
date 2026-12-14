@@ -68,7 +68,7 @@ public class SearchService {
             );
         }
 
-        // Step 6 — AI summary (wiring details pending)
+        // Step 6 — AI summary
         String aiSummary = aiSummaryService.generateSummary(query, results);
 
         // Step 7 — wrap in response
