@@ -31,4 +31,8 @@ public class Document {
 
     @Column(name = "crawled_at")
     private LocalDateTime crawledAt;
+
+    /** Number of indexed tokens in the content; BM25 length normalisation. Null until backfilled. */
+    @Column(name = "doc_length")
+    private Integer docLength;
 }

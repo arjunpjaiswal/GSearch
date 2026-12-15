@@ -25,7 +25,8 @@ public class SearchController {
     public ResponseEntity<SearchResponse> search(
             @RequestParam String query,
             @RequestParam(defaultValue = "0") int page,
-            @RequestParam(required = false) Integer size) {
+            @RequestParam(required = false) Integer size,
+            @RequestParam(defaultValue = "true") boolean summary) {
 
         if (query == null || query.trim().isEmpty()) {
             return ResponseEntity.badRequest().build();
@@ -38,7 +39,7 @@ public class SearchController {
 
         log.info("Search request — query: '{}', page: {}, size: {}", query, page, pageSize);
 
-        SearchResponse response = searchService.search(query.trim(), page, pageSize);
+        SearchResponse response = searchService.search(query.trim(), page, pageSize, summary);
         return ResponseEntity.ok(response);
     }
 }

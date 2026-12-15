@@ -13,6 +13,8 @@ public class Tokenizer {
             "its", "not", "from", "has", "have", "had"
     ));
 
+    private static final int MAX_TOKEN_LENGTH = 64;
+
     public List<String> tokenize(String text) {
         if (text == null || text.isEmpty()) return new ArrayList<>();
 
@@ -21,7 +23,8 @@ public class Tokenizer {
 
         List<String> result = new ArrayList<>();
         for (String word : words) {
-            if (!word.isEmpty() && !STOPWORDS.contains(word)) {
+            // index_entries.term is VARCHAR(100); skip junk tokens (URLs, base64) instead of failing the insert
+            if (!word.isEmpty() && word.length() <= MAX_TOKEN_LENGTH && !STOPWORDS.contains(word)) {
                 result.add(word);
             }
         }
