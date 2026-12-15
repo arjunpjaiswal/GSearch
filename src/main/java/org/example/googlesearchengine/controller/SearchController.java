@@ -1,5 +1,5 @@
 package org.example.googlesearchengine.controller;
-import org.springframework.beans.factory.annotation.Value; // CORRECT
+import org.springframework.beans.factory.annotation.Value;
 import lombok.*;
 import lombok.extern.slf4j.Slf4j;
 import org.example.googlesearchengine.dto.SearchResponse;
@@ -32,6 +32,9 @@ public class SearchController {
         }
 
         int pageSize = (size != null) ? size : defaultPageSize;
+        if (page < 0 || page > 10_000 || pageSize < 1 || pageSize > 50) {
+            return ResponseEntity.badRequest().build();
+        }
 
         log.info("Search request — query: '{}', page: {}, size: {}", query, page, pageSize);
 

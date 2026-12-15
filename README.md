@@ -16,7 +16,7 @@ Built as a deep-dive learning project to understand how search engines actually 
 
 ## Features
 
-- **Multithreaded BFS web crawler** — Jsoup-based, 10-thread `ExecutorService` pool, politeness delay, duplicate-URL detection via `ConcurrentHashMap`
+- **Multithreaded BFS web crawler** — Jsoup-based, 6-thread `ExecutorService` pool, shared rate limiter, duplicate-URL detection via `ConcurrentHashMap`
 - **Inverted index** — custom-built, stored in MySQL, term → document mapping with B-tree indexing
 - **TF-IDF ranking** — relevance scoring calculated at crawl time, no external search library
 - **Paginated REST search API** — multi-word query support with additive score ranking
@@ -62,7 +62,7 @@ User searches "spring boot"
 ```
 
 ```
-CrawlerService  (BFS, 10 threads via ExecutorService)
+CrawlerService  (BFS, 6 threads via ExecutorService)
    → fetches page with Jsoup (Wikipedia article content only)
    → IndexerService tokenizes content, calculates TF-IDF
    → saves Document + IndexEntry rows atomically (@Transactional)
@@ -132,6 +132,7 @@ Open `http://localhost:8080` and type a query — `java`, `algorithm`, `machine 
 ```http
 POST http://localhost:8080/api/crawl
 Content-Type: application/json
+X-Admin-Key: <value of CRAWLER_ADMIN_KEY>
 
 {
   "seedUrls": [
@@ -189,8 +190,8 @@ All tunable values live in `application.properties`:
 
 ```properties
 crawler.max.pages=500
-crawler.politeness.delay=1000
-crawler.thread.pool.size=10
+crawler.politeness.delay=200
+crawler.thread.pool.size=6
 search.default.page.size=10
 search.summary.top.results=5
 groq.model=openai/gpt-oss-20b
@@ -211,7 +212,7 @@ groq.max.tokens=400
 
 ## Known Limitations
 
-This is an MVP built to demonstrate core search engine mechanics, not a production system:
+This is an MVP built to demonstrate core search engine mechanics, not a production system. Known gaps:
 
 - **No stemming** — "run" and "running" are indexed as different terms
 - **No phrase search** — `"spring boot"` is not treated as an exact phrase
