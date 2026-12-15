@@ -7,10 +7,13 @@ import org.jsoup.nodes.Element;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @Service
@@ -22,7 +25,11 @@ public class CrawlerService {
     private final ExecutorService executorService;
 
     private final Set<String> visited = ConcurrentHashMap.newKeySet();
-    private final AtomicInteger crawledCount = new AtomicInteger(0);
+    private final AtomicBoolean running = new AtomicBoolean();
+    private final AtomicInteger scheduled = new AtomicInteger();
+    private final AtomicInteger pending = new AtomicInteger();
+    private final AtomicInteger crawledCount = new AtomicInteger();
+    private long nextSlot = System.nanoTime();
 
     @Value("${crawler.max.pages}")
     private int maxPages;
@@ -30,63 +37,99 @@ public class CrawlerService {
     @Value("${crawler.politeness.delay}")
     private int politenessDelay;
 
-    public void startCrawl(List<String> seedUrls) {
+    /** Returns false if a crawl is already running. */
+    public boolean startCrawl(List<String> seedUrls) {
+        if (!running.compareAndSet(false, true)) {
+            log.warn("Crawl already running, request ignored");
+            return false;
+        }
         visited.clear();
+        scheduled.set(0);
         crawledCount.set(0);
-        visited.addAll(seedUrls);
+        pending.set(1); // held while seeding, so the crawl cannot finish early
+        try {
+            seedUrls.stream().filter(this::isAllowed).forEach(this::schedule);
+        } finally {
+            done();
+        }
+        return true;
+    }
 
-        for (String url : seedUrls) {
-            executorService.submit(() -> crawlUrl(url));
+    public boolean isAllowed(String url) {
+        if (url == null) return false;
+        try {
+            URI uri = URI.create(url);
+            String path = uri.getPath();
+            return "https".equals(uri.getScheme())
+                    && "en.wikipedia.org".equals(uri.getHost())
+                    && uri.getQuery() == null
+                    && uri.getFragment() == null
+                    && path != null
+                    && path.startsWith("/wiki/")
+                    && !path.substring("/wiki/".length()).matches("(?i)(talk|user|template|special|help|wikipedia|file|category|portal|[a-z]+_talk):.*");
+        } catch (IllegalArgumentException e) {
+            return false;
         }
     }
 
-    private void crawlUrl(String url) {
-        if (crawledCount.get() >= maxPages) return;
+    private void schedule(String url) {
+        if (!visited.add(url)) return;                       // atomic de-duplication
+        if (scheduled.incrementAndGet() > maxPages) return;  // bounds pages and queue
+        pending.incrementAndGet();
+        executorService.execute(() -> {
+            try {
+                crawlUrl(url);
+            } finally {
+                done();
+            }
+        });
+    }
 
+    private void done() {
+        if (pending.decrementAndGet() == 0) {
+            log.info("Crawl finished, {} pages indexed", crawledCount.get());
+            running.set(false);
+        }
+    }
+
+    /** One shared limiter: request starts are spaced out across all threads. */
+    private void awaitTurn() throws InterruptedException {
+        long wait;
+        synchronized (this) {
+            long now = System.nanoTime();
+            long slot = Math.max(now, nextSlot);
+            nextSlot = slot + TimeUnit.MILLISECONDS.toNanos(politenessDelay);
+            wait = slot - now;
+        }
+        TimeUnit.NANOSECONDS.sleep(wait); // sleep outside the lock
+    }
+
+    private void crawlUrl(String url) {
         try {
-            Thread.sleep(politenessDelay);
+            awaitTurn();
 
             org.jsoup.nodes.Document jsoupDoc = Jsoup.connect(url)
-                    .userAgent("MiniSearchBot/1.0")
+                    .userAgent("MiniSearchBot/1.0 (+https://github.com/arjunpjaiswal/GSearch)")
                     .timeout(5000)
                     .get();
 
-            String title = jsoupDoc.title();
-            String content = jsoupDoc.select("div#mw-content-text").text();
+            if (!isAllowed(jsoupDoc.location())) return; // redirected elsewhere
 
-            indexerService.indexPage(url, title, content);
-            crawledCount.incrementAndGet();
-            log.info("Crawled [{}/{}]: {}", crawledCount.get(), maxPages, url);
+            String content = jsoupDoc.select("div#mw-content-text").text();
+            if (content.isBlank()) return;
+
+            indexerService.indexPage(url, jsoupDoc.title(), content);
+            log.info("Crawled [{}/{}]: {}", crawledCount.incrementAndGet(), maxPages, url);
 
             for (Element link : jsoupDoc.select("a[href]")) {
-                String nextUrl = link.absUrl("href");
-                if (shouldCrawl(nextUrl) && crawledCount.get() < maxPages) {
-                    visited.add(nextUrl);
-                    executorService.submit(() -> crawlUrl(nextUrl));
-                }
+                String nextUrl = link.absUrl("href").split("#", 2)[0];
+                if (isAllowed(nextUrl)) schedule(nextUrl);
             }
 
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception e) {
             log.error("Failed to crawl: {} → {}", url, e.getMessage());
         }
     }
-    private boolean shouldCrawl(String url) {
-        return url.startsWith("http")
-                && !visited.contains(url)
-                && !url.contains("#")
-                && !url.endsWith(".pdf")
-                && !url.endsWith(".jpg")
-                && !url.endsWith(".png")
-                && isEnglishWikipedia(url);  // add this
-    }
-
-    private boolean isEnglishWikipedia(String url) {
-        // allow english wikipedia and non-wikipedia sites
-        // block other language wikipedias like ka.wikipedia, th.wikipedia etc.
-        if (url.contains("wikipedia.org")) {
-            return url.contains("en.wikipedia.org");
-        }
-        return true;  // allow non-wikipedia URLs
-    }
-
 }
