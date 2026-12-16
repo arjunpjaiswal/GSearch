@@ -1,6 +1,6 @@
 # GSearch — Mini Search Engine
 
-A search engine built from scratch in Spring Boot — a multithreaded BFS web crawler, a custom inverted index with TF-IDF ranking (no Elasticsearch/Lucene), a paginated REST search API, and AI-generated result summaries powered by Groq — similar in spirit to Google's AI Overviews.
+A search engine built from scratch in Spring Boot — a multithreaded BFS web crawler, a custom inverted index with BM25 ranking (no Elasticsearch/Lucene), a paginated REST search API, and AI-generated result summaries powered by Groq — similar in spirit to Google's AI Overviews.
 
 Built as a deep-dive learning project to understand how search engines actually work under the hood, rather than configuring an existing search platform.
 
@@ -18,9 +18,10 @@ Built as a deep-dive learning project to understand how search engines actually 
 
 - **Multithreaded BFS web crawler** — Jsoup-based, 6-thread `ExecutorService` pool, shared rate limiter, duplicate-URL detection via `ConcurrentHashMap`
 - **Inverted index** — custom-built, stored in MySQL, term → document mapping with B-tree indexing
-- **TF-IDF ranking** — relevance scoring calculated at crawl time, no external search library
+- **BM25 ranking** — scored at query time from term frequency, document frequency and document length, top-K via a bounded heap, no external search library
+- **Query-aware snippets** — each result shows the passage with the most query terms
 - **Paginated REST search API** — multi-word query support with additive score ranking
-- **AI-generated summaries** — Groq generates a short overview from top search results (RAG-style: retrieval-augmented, grounded in indexed content only — no hallucination)
+- **AI-generated summaries** — Groq generates a short overview from top search results (RAG-style: retrieval-augmented, prompted to use only the retrieved results)
 - **Google-style frontend** — single HTML file, voice search, favicons, AI Overview box, pagination, XSS protection
 - **Auto re-crawl** — scheduled background re-crawling at 2 AM daily to keep the index fresh
 
@@ -52,8 +53,8 @@ User searches "spring boot"
  SearchService
    1. Tokenize query → ["spring", "boot"]
    2. Look up each term in index_entries (inverted index)
-   3. Accumulate TF-IDF scores per document across all terms
-   4. Sort by combined score descending, paginate via subList()
+   3. Score each document with BM25 across all terms (idf from posting-list size, length-normalised tf)
+   4. Keep the top (page+1)×size documents with a bounded min-heap, then slice the requested page
    5. Fetch full Document rows only for the current page (FetchType.LAZY)
    6. Send top 5 results to AISummaryService → Groq → AI summary
         │
@@ -64,7 +65,7 @@ User searches "spring boot"
 ```
 CrawlerService  (BFS, 6 threads via ExecutorService)
    → fetches page with Jsoup (Wikipedia article content only)
-   → IndexerService tokenizes content, calculates TF-IDF
+   → IndexerService tokenizes content, stores term frequencies and document length
    → saves Document + IndexEntry rows atomically (@Transactional)
    → discovers links, self-submits new tasks to thread pool
 ```
@@ -74,7 +75,7 @@ CrawlerService  (BFS, 6 threads via ExecutorService)
 | Table | Purpose |
 |---|---|
 | `documents` | One row per crawled page — url, title, snippet, content, crawled_at |
-| `index_entries` | One row per unique word per document — term, document_id, term_freq, tfidf_score |
+| `index_entries` | One row per unique word per document — term, document_id, term_freq (tfidf_score is legacy and unused) |
 
 ---
 
@@ -154,7 +155,8 @@ Returns `202 Accepted` immediately — crawling runs asynchronously in the backg
 |---|---|---|---|
 | `query` | string | yes | — |
 | `page` | int | no | `0` |
-| `size` | int | no | `10` |
+| `size` | int | no | `10` (max 50) |
+| `summary` | boolean | no | `true` (AI overview is only generated for page 0) |
 
 ```json
 {
@@ -202,11 +204,11 @@ groq.max.tokens=400
 
 ## How It Works
 
-**Inverted Index** — every crawled page is tokenized into words. Each word maps to the documents containing it (`term → [doc1, doc7, doc23...]`). Search becomes a direct O(log N) lookup via B-tree index instead of scanning all pages.
+**Inverted Index** — every crawled page is tokenized into words. Each word maps to the documents containing it (`term → [doc1, doc7, doc23...]`). Looking up a term uses the B-tree index on `term` instead of scanning all pages; scoring then reads that term's posting list.
 
-**TF-IDF Ranking** — each word gets a relevance score: how often it appears in this document (TF) × how rare it is across all documents (IDF). Pre-calculated at crawl time using `@Transactional` atomicity, fetched instantly at search time.
+**BM25 Ranking** — each query term scores `idf × tf·(k1+1) / (tf + k1·(1 − b + b·docLen/avgDocLen))`, so rare terms count more, repeated terms saturate, and long pages are not unfairly favoured. Computed at query time, so scores never go stale as the corpus grows. Only the top K documents are kept, using a bounded heap.
 
-**RAG AI Summary** — top 5 search results are sent to Groq as context. The model generates a summary grounded **only** in those results — constrained by system prompt to prevent hallucination.
+**RAG AI Summary** — top 5 search results are sent to Groq as context. The model is instructed to use only those results. That reduces, but does not eliminate, unsupported statements. The summary is generated for the first page only and the Groq call has timeouts.
 
 ---
 
@@ -217,8 +219,7 @@ This is an MVP built to demonstrate core search engine mechanics, not a producti
 - **No stemming** — "run" and "running" are indexed as different terms
 - **No phrase search** — `"spring boot"` is not treated as an exact phrase
 - **No robots.txt compliance** — crawler does not check/respect `robots.txt`
-- **OFFSET-based pagination** — degrades at very deep pages (cursor-based pagination would fix this at scale)
-- **TF-IDF scores drift slightly stale** between crawls as corpus grows
+- **Deep pagination is bounded** — each request scores every matching document in memory and keeps only the top (page+1)×size, so very deep pages cost more; `page` and `size` are capped
 - **No JavaScript rendering** — Jsoup cannot crawl React/Vue/Angular pages; works on static HTML (Wikipedia, Baeldung etc.)
 
 ## Possible Next Steps (V2)
@@ -228,7 +229,7 @@ This is an MVP built to demonstrate core search engine mechanics, not a producti
 - **Redis caching** for frequent queries
 - **Distributed crawling** (Kafka URL frontier, Redis visited set)
 - **robots.txt** parsing and compliance
-- **PageRank**-style link authority scoring combined with TF-IDF
+- **PageRank**-style link authority scoring combined with BM25
 - **Stemming** via Porter Stemmer
 
 ---
